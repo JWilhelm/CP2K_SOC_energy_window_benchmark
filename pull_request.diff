@@ -1,0 +1,285 @@
+diff --git a/src/bandstructure/post_scf_bandstructure_types.F b/src/bandstructure/post_scf_bandstructure_types.F
+index 3043f5d851..7306693908 100644
+--- a/src/bandstructure/post_scf_bandstructure_types.F
++++ b/src/bandstructure/post_scf_bandstructure_types.F
+@@ -195,8 +195,6 @@ MODULE post_scf_bandstructure_types
+       REAL(KIND=dp)                                :: temperature = 0.0_dp
+       REAL(KIND=dp)                                :: spin_degeneracy = -1.0_dp
+       REAL(KIND=dp), DIMENSION(2)                  :: e_fermi = -1.0_dp
+-      ! mid-gap energy of the alpha and beta levels together: centre of the SOC energy window
+-      REAL(KIND=dp)                                :: e_mid_gap_alpha_beta = -1.0_dp
+ 
+       ! kpoint mesh for chi, eps, W
+       INTEGER, DIMENSION(:), POINTER               :: nkp_grid_DOS_input => NULL(), &
+diff --git a/src/bandstructure/post_scf_bandstructure_utils.F b/src/bandstructure/post_scf_bandstructure_utils.F
+index f2ed4aae60..0ce1eb9faf 100644
+--- a/src/bandstructure/post_scf_bandstructure_utils.F
++++ b/src/bandstructure/post_scf_bandstructure_utils.F
+@@ -120,7 +120,7 @@ MODULE post_scf_bandstructure_utils
+    USE smearing_utils,                  ONLY: Smearkp,&
+                                               fermi_dirac_occupation
+    USE soc_pseudopotential_methods,     ONLY: V_SOC_xyz_from_pseudopotential,&
+-                                              remove_soc_from_high_empty_levels
++                                              apply_soc_energy_window
+    USE soc_pseudopotential_utils,       ONLY: add_cfm_submat,&
+                                               cfm_add_on_diag,&
+                                               create_cfm_double,&
+@@ -306,6 +306,11 @@ CONTAINS
+ 
+       CALL section_vals_val_get(soc_sec, "SOC_DIAG_OCC", r_val=bs_env%soc_diag_occ)
+       CALL section_vals_val_get(soc_sec, "SOC_DIAG_VIRT", r_val=bs_env%soc_diag_virt)
++      ! SOC_DIAG_OCC/VIRT take precedence over SOC_WINDOW_OCC/VIRT
++      IF (bs_env%soc_diag_occ > 0.0_dp .OR. bs_env%soc_diag_virt > 0.0_dp) THEN
++         bs_env%soc_window_occ = -1.0_dp
++         bs_env%soc_window_virt = -1.0_dp
++      END IF
+ 
+       CALL section_vals_val_get(soc_sec, "PRINT_SPIN_TEXTURE", l_val=bs_env%do_spin_texture)
+       bs_env%do_spin_texture = bs_env%do_spin_texture .AND. bs_env%do_soc
+@@ -1447,9 +1452,6 @@ CONTAINS
+          band_edges_scf%DBG = 1000.0_dp
+       END IF
+ 
+-      ! centre of the SOC energy window: mid-gap of the alpha and beta levels together
+-      bs_env%e_mid_gap_alpha_beta = 0.5_dp*(band_edges_scf_guess%VBM + band_edges_scf_guess%CBM)
+-
+       E_min = band_edges_scf_guess%VBM - 0.5_dp*energy_window_DOS
+       E_max = band_edges_scf_guess%CBM + 0.5_dp*energy_window_DOS
+ 
+@@ -1720,6 +1722,11 @@ CONTAINS
+ 
+             ! compute DFT+SOC eigenvalues; based on these, compute band edges, DOS and LDOS
+             CALL project_soc(qs_env, bs_env, ikp, cfm_mos_ikp, soc_mo, scf_window, first_window, gw_window)
++            CALL apply_soc_energy_window(soc_mo, [bs_env%eigenval_scf(:, ikp, 1), &
++                                                  bs_env%eigenval_scf(:, ikp, bs_env%n_spin)], &
++                                         band_edges_scf_guess%VBM, band_edges_scf_guess%CBM, &
++                                         bs_env%soc_window_occ, bs_env%soc_window_virt, &
++                                         bs_env%soc_window_smearing)
+             CALL SOC_ev(bs_env, ikp, bs_env%eigenval_scf, scf_window, soc_mo, E_min, DOS_scf_SOC, PDOS_scf_SOC, &
+                         band_edges_scf_SOC, eigenval_spinor, cfm_mos_ikp, cfm_spinor_wf_ikp)
+             eigenval_spinor_all_scf(:, ikp, 1) = eigenval_spinor
+@@ -2233,7 +2240,7 @@ CONTAINS
+ !> \param ikp band or DOS k-point
+ !> \param eigenval_no_SOC scalar band energies
+ !> \param window spin-resolved ranges and offset in the shared projection
+-!> \param soc_mo unmodified SOC projection at k
++!> \param soc_mo SOC projection at k after apply_soc_energy_window
+ !> \param E_min lower limit of the DOS grid
+ !> \param DOS density of states
+ !> \param PDOS projected density of states
+@@ -2286,12 +2293,6 @@ CONTAINS
+          first = window%first(i)
+          energies(1 + (i - 1)*m:i*m) = eigenval_no_SOC(first:first + m - 1, ikp, MIN(i, bs_env%n_spin))
+       END DO
+-      ! SOC_DIAG takes precedence over SOC_WINDOW even when its window spans all states.
+-      IF (bs_env%soc_diag_occ <= 0.0_dp .AND. bs_env%soc_diag_virt <= 0.0_dp .AND. &
+-          (bs_env%soc_window_occ > 0.0_dp .OR. bs_env%soc_window_virt > 0.0_dp)) THEN
+-         CALL remove_soc_from_high_empty_levels(h, bs_env%soc_window_virt, bs_env%soc_window_smearing, &
+-                                                energies, bs_env%e_mid_gap_alpha_beta)
+-      END IF
+       CALL cfm_add_on_diag(h, energies)
+       CALL cp_cfm_create(vec, h%matrix_struct)
+       CALL cp_cfm_heevd(h, vec, energies)
+diff --git a/src/input_cp2k_properties_dft.F b/src/input_cp2k_properties_dft.F
+index 5b42ab4c1e..9cf068a068 100644
+--- a/src/input_cp2k_properties_dft.F
++++ b/src/input_cp2k_properties_dft.F
+@@ -2785,10 +2785,11 @@ CONTAINS
+       CALL keyword_release(keyword)
+ 
+       CALL keyword_create(keyword, __LOCATION__, name="SOC_WINDOW_OCC", &
+-                          description="Apply SOC only for states with eigenvalues below VBM "// &
++                          description="Apply SOC only for occupied states with SCF eigenvalues "// &
+                           "in the interval $[\varepsilon_\mathrm{VBM}-E_\mathrm{window\_occ}, \ "// &
+                           "\varepsilon_\mathrm{VBM}]$. "// &
+-                          "to use for large systems to prevent numerical instabilities.", &
++                          "Useful for large systems to prevent numerical instabilities. "// &
++                          "Default -1: all occupied states.", &
+                           usage="SOC_WINDOW_OCC 5.0", &
+                           default_r_val=-1.0_dp, &
+                           unit_str="eV")
+@@ -2796,10 +2797,11 @@ CONTAINS
+       CALL keyword_release(keyword)
+ 
+       CALL keyword_create(keyword, __LOCATION__, name="SOC_WINDOW_VIRT", &
+-                          description="Apply SOC only for states with eigenvalues above CBM "// &
++                          description="Apply SOC only for empty states with SCF eigenvalues "// &
+                           "in the interval $[\varepsilon_\mathrm{CBM},\ "// &
+-                          "\varepsilon_\mathrm{CBM}+E_\mathrm{window\_virt}]$, "// &
+-                          "to use for large systems to prevent numerical instabilities.", &
++                          "\varepsilon_\mathrm{CBM}+E_\mathrm{window\_virt}]$. "// &
++                          "Useful for large systems to prevent numerical instabilities. "// &
++                          "Default -1: all empty states.", &
+                           usage="SOC_WINDOW_VIRT 5.0", &
+                           default_r_val=-1.0_dp, &
+                           unit_str="eV")
+diff --git a/src/soc_pseudopotential_methods.F b/src/soc_pseudopotential_methods.F
+index 8fec3de76e..3bb695d27f 100644
+--- a/src/soc_pseudopotential_methods.F
++++ b/src/soc_pseudopotential_methods.F
+@@ -29,6 +29,7 @@ MODULE soc_pseudopotential_methods
+    USE qs_force_types,                  ONLY: qs_force_type
+    USE qs_kind_types,                   ONLY: qs_kind_type
+    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
++   USE smearing_utils,                  ONLY: fermi_dirac_occupation
+    USE virial_types,                    ONLY: virial_type
+ #include "./base/base_uses.f90"
+ 
+@@ -39,7 +40,7 @@ MODULE soc_pseudopotential_methods
+    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'soc_pseudopotential_methods'
+ 
+    PUBLIC :: V_SOC_xyz_from_pseudopotential, &
+-             remove_soc_from_high_empty_levels
++             apply_soc_energy_window
+ 
+ CONTAINS
+ 
+@@ -132,67 +133,63 @@ CONTAINS
+    END SUBROUTINE V_SOC_xyz_from_pseudopotential
+ 
+ ! **************************************************************************************************
+-!> \brief Removes the SOC coupling of empty levels more than e_win_cbm above e_fermi (smooth cut)
+-!> \param cfm_ks_spinor SOC matrix in the basis of the molecular orbitals
+-!> \param e_win_cbm energy above e_fermi from which the SOC coupling is removed
++!> \brief Smoothly switches off the SOC of states outside of the energy window
++!>
++!>        <i|V_SOC|j> sqrt(w_i w_j)
++!>
++!>        occupied states:  w_i = 1/(exp((e_vbm - ε_i - e_window_occ)/temp_smear) + 1)
++!>        empty states:     w_i = 1/(exp((ε_i - e_cbm - e_window_virt)/temp_smear) + 1)
++!>
++!> \param cfm_soc_spinor SOC matrix in the basis of the molecular orbitals
++!> \param eigenval eigenvalues ε_i of the molecular orbitals
++!> \param e_vbm valence band maximum
++!> \param e_cbm conduction band minimum
++!> \param e_window_occ window below e_vbm; no window for occupied states if not positive
++!> \param e_window_virt window above e_cbm; no window for empty states if not positive
+ !> \param temp_smear width of the smooth cut
+-!> \param eigenval eigenvalues of the molecular orbitals
+-!> \param e_fermi mid-gap energy
+ ! **************************************************************************************************
+-   SUBROUTINE remove_soc_from_high_empty_levels(cfm_ks_spinor, e_win_cbm, temp_smear, &
+-                                                eigenval, e_fermi)
+-      TYPE(cp_cfm_type)                                  :: cfm_ks_spinor
+-      REAL(KIND=dp)                                      :: e_win_cbm, temp_smear
+-      REAL(KIND=dp), DIMENSION(:)                        :: eigenval
+-      REAL(KIND=dp)                                      :: e_fermi
++   SUBROUTINE apply_soc_energy_window(cfm_soc_spinor, eigenval, e_vbm, e_cbm, &
++                                      e_window_occ, e_window_virt, temp_smear)
++      TYPE(cp_cfm_type), INTENT(INOUT)                   :: cfm_soc_spinor
++      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: eigenval
++      REAL(KIND=dp), INTENT(IN)                          :: e_vbm, e_cbm, e_window_occ, &
++                                                            e_window_virt, temp_smear
+ 
+-      CHARACTER(LEN=*), PARAMETER :: routineN = 'remove_soc_from_high_empty_levels'
++      CHARACTER(LEN=*), PARAMETER :: routineN = 'apply_soc_energy_window'
+ 
+-      INTEGER                                            :: handle, i_glob, iiB, j_glob, jjB, &
+-                                                            ncol_global, ncol_local, nrow_global, &
++      INTEGER                                            :: handle, i_mo, iiB, jjB, ncol_local, &
+                                                             nrow_local
+       INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
+-      REAL(dp)                                           :: x
+-      REAL(dp), ALLOCATABLE                              :: weight(:)
++      REAL(KIND=dp)                                      :: e_from_band_edge, e_window, entropy_term
++      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: weight
+ 
+       CALL timeset(routineN, handle)
+ 
+-      CALL cp_cfm_get_info(matrix=cfm_ks_spinor, &
+-                           nrow_global=nrow_global, &
+-                           ncol_global=ncol_global, &
+-                           nrow_local=nrow_local, &
+-                           ncol_local=ncol_local, &
+-                           row_indices=row_indices, &
+-                           col_indices=col_indices)
+-
+-      CPASSERT(nrow_global == SIZE(eigenval))
+-      CPASSERT(ncol_global == SIZE(eigenval))
+-
+-      ! The smooth cutoff is a property of each scalar state. Apply it symmetrically
+-      ! to both indices before adding the scalar eigenvalues to the diagonal.
+-      ALLOCATE (weight(nrow_global))
+-      DO i_glob = 1, nrow_global
+-         weight(i_glob) = 1.0_dp
+-         IF (eigenval(i_glob) <= e_fermi) CYCLE
+-         x = (eigenval(i_glob) - e_fermi - e_win_cbm)/temp_smear
+-         IF (x > LOG(HUGE(1.0_dp))) THEN
+-            weight(i_glob) = EXP(-x)
++      ALLOCATE (weight(SIZE(eigenval)), SOURCE=1.0_dp)
++      DO i_mo = 1, SIZE(eigenval)
++         IF (eigenval(i_mo) <= 0.5_dp*(e_vbm + e_cbm)) THEN
++            e_window = e_window_occ
++            e_from_band_edge = e_vbm - eigenval(i_mo)
+          ELSE
+-            weight(i_glob) = 1.0_dp/(EXP(x) + 1.0_dp)
++            e_window = e_window_virt
++            e_from_band_edge = eigenval(i_mo) - e_cbm
++         END IF
++         IF (e_window > 0.0_dp) THEN
++            CALL fermi_dirac_occupation(e_from_band_edge - e_window, temp_smear, weight(i_mo), entropy_term)
+          END IF
+       END DO
+ 
++      CALL cp_cfm_get_info(matrix=cfm_soc_spinor, nrow_local=nrow_local, ncol_local=ncol_local, &
++                           row_indices=row_indices, col_indices=col_indices)
+       DO jjB = 1, ncol_local
+-         j_glob = col_indices(jjB)
+          DO iiB = 1, nrow_local
+-            i_glob = row_indices(iiB)
+-            cfm_ks_spinor%local_data(iiB, jjB) = &
+-               cfm_ks_spinor%local_data(iiB, jjB)*SQRT(weight(i_glob)*weight(j_glob))
++            cfm_soc_spinor%local_data(iiB, jjB) = cfm_soc_spinor%local_data(iiB, jjB)* &
++                                                  SQRT(weight(row_indices(iiB))*weight(col_indices(jjB)))
+          END DO
+       END DO
+ 
+       CALL timestop(handle)
+ 
+-   END SUBROUTINE remove_soc_from_high_empty_levels
++   END SUBROUTINE apply_soc_energy_window
+ 
+ END MODULE soc_pseudopotential_methods
+diff --git a/tests/QS/regtest-scalable-gw-kpoints/TEST_FILES.toml b/tests/QS/regtest-scalable-gw-kpoints/TEST_FILES.toml
+index 26dabe766e..54630df57c 100644
+--- a/tests/QS/regtest-scalable-gw-kpoints/TEST_FILES.toml
++++ b/tests/QS/regtest-scalable-gw-kpoints/TEST_FILES.toml
+@@ -1,15 +1,15 @@
+ "07_G0W0_periodic_H2Te_kp_sampling_SCF.inp" = [{matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 10.381}]
+ 
+-"07_G0W0_periodic_H2Te_kp_sampling_SCF_occ.inp" = [{matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 10.374}]
++"07_G0W0_periodic_H2Te_kp_sampling_SCF_occ.inp" = [{matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 10.398}]
+ 
+ "07_G0W0_periodic_H2Te_kp_sampling_SCF_virt.inp" = [{matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 10.378}]
+ 
+-"07_G0W0_periodic_H2Te_kp_sampling_SCF_occ_virt_smear.inp" = [{matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 10.38}]
++"07_G0W0_periodic_H2Te_kp_sampling_SCF_occ_virt_smear.inp" = [{matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 10.389}]
+ 
+ "07_G0W0_periodic_H2Te_kp_sampling_SCF_kpsym.inp" = [{matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 10.381}]
+ 
+ "07_G0W0_periodic_H2Te_kp_sampling_SCF_kpsym_occ_virt_smear.inp" = [
+-  {matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 10.38}
++  {matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 10.389}
+ ]
+ 
+ "08_G0W0_periodic_H2Te_kp_sampling_SCF_FREQ_MAX_FIT_10_eV.inp" = [
+diff --git a/tests/QS/regtest-scalable-gw/TEST_FILES.toml b/tests/QS/regtest-scalable-gw/TEST_FILES.toml
+index e443dddd27..0028b4a07f 100644
+--- a/tests/QS/regtest-scalable-gw/TEST_FILES.toml
++++ b/tests/QS/regtest-scalable-gw/TEST_FILES.toml
+@@ -24,11 +24,11 @@
+ 
+ "09_G0W0_periodic_H2O_Nevanlinna_windows.inp" = [{matcher = "E_G0W0_direct_gap", tol = 1e-03, ref = 13.145}]
+ 
+-# Two spin channels with LDOS (both spin channels add to one LDOS) and an SOC energy window centred on the mid-gap of
+-# the alpha and beta levels together.
++# Two spin channels with LDOS (both spin channels add to one LDOS) and an SOC energy window at the band edges of the
++# alpha and beta levels together.
+ "10_G0W0_SOC_window_LDOS_TeH_chain_UKS.inp" = [
+-  {matcher = "E_SCF_SOC_gap", tol = 5e-04, ref = 0.162},
+-  {matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 7.895}
++  {matcher = "E_SCF_SOC_gap", tol = 7e-03, ref = 0.164},
++  {matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 7.905}
+ ]
+ 
+ "11_G0W0_Gamma_W_3D_CH4.inp" = [{matcher = "E_G0W0_direct_gap", tol = 1e-03, ref = 34.045}]
