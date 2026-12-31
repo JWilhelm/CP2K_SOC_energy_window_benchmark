@@ -12,7 +12,7 @@ index 3043f5d851..7306693908 100644
        ! kpoint mesh for chi, eps, W
        INTEGER, DIMENSION(:), POINTER               :: nkp_grid_DOS_input => NULL(), &
 diff --git a/src/bandstructure/post_scf_bandstructure_utils.F b/src/bandstructure/post_scf_bandstructure_utils.F
-index f7106cc6df..ff45f8147e 100644
+index 46cce3ca18..0a608db511 100644
 --- a/src/bandstructure/post_scf_bandstructure_utils.F
 +++ b/src/bandstructure/post_scf_bandstructure_utils.F
 @@ -127,7 +127,7 @@ MODULE post_scf_bandstructure_utils
@@ -36,7 +36,7 @@ index f7106cc6df..ff45f8147e 100644
  
        CALL section_vals_val_get(soc_sec, "PRINT_SPIN_TEXTURE", l_val=bs_env%do_spin_texture)
        bs_env%do_spin_texture = bs_env%do_spin_texture .AND. bs_env%do_soc
-@@ -1556,9 +1561,6 @@ CONTAINS
+@@ -1554,9 +1559,6 @@ CONTAINS
           band_edges_scf%DBG = 1000.0_dp
        END IF
  
@@ -46,7 +46,7 @@ index f7106cc6df..ff45f8147e 100644
        E_min = band_edges_scf_guess%VBM - 0.5_dp*energy_window_DOS
        E_max = band_edges_scf_guess%CBM + 0.5_dp*energy_window_DOS
  
-@@ -1829,6 +1831,13 @@ CONTAINS
+@@ -1827,6 +1829,13 @@ CONTAINS
  
              ! compute DFT+SOC eigenvalues; based on these, compute band edges, DOS and LDOS
              CALL project_soc(qs_env, bs_env, ikp, cfm_mos_ikp, soc_mo, scf_window, first_window, gw_window)
@@ -60,7 +60,7 @@ index f7106cc6df..ff45f8147e 100644
              CALL SOC_ev(bs_env, ikp, bs_env%eigenval_scf, scf_window, soc_mo, E_min, DOS_scf_SOC, PDOS_scf_SOC, &
                          band_edges_scf_SOC, eigenval_spinor, cfm_mos_ikp, cfm_spinor_wf_ikp)
              eigenval_spinor_all_scf(:, ikp, 1) = eigenval_spinor
-@@ -2342,7 +2351,7 @@ CONTAINS
+@@ -2338,7 +2347,7 @@ CONTAINS
  !> \param ikp band or DOS k-point
  !> \param eigenval_no_SOC scalar band energies
  !> \param window spin-resolved ranges and offset in the shared projection
@@ -69,7 +69,7 @@ index f7106cc6df..ff45f8147e 100644
  !> \param E_min lower limit of the DOS grid
  !> \param DOS density of states
  !> \param PDOS projected density of states
-@@ -2395,12 +2404,6 @@ CONTAINS
+@@ -2391,12 +2400,6 @@ CONTAINS
           first = window%first(i)
           energies(1 + (i - 1)*m:i*m) = eigenval_no_SOC(first:first + m - 1, ikp, MIN(i, bs_env%n_spin))
        END DO
@@ -271,7 +271,7 @@ index 26dabe766e..54630df57c 100644
  
  "08_G0W0_periodic_H2Te_kp_sampling_SCF_FREQ_MAX_FIT_10_eV.inp" = [
 diff --git a/tests/QS/regtest-scalable-gw/TEST_FILES.toml b/tests/QS/regtest-scalable-gw/TEST_FILES.toml
-index 8c4232861a..e2b0d510ae 100644
+index fe29b0f9a6..2533d8e6f2 100644
 --- a/tests/QS/regtest-scalable-gw/TEST_FILES.toml
 +++ b/tests/QS/regtest-scalable-gw/TEST_FILES.toml
 @@ -24,11 +24,11 @@
