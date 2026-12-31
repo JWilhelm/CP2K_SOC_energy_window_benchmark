@@ -23,4 +23,4 @@ for i,(c,b,n,col) in enumerate(C):
 for a,t in zip(ax,("(a) Lowest conduction band","(b) W 5$\\it{p}$ states")):
     a.set_title(t,loc="left",fontsize=9); a.set_xticks(range(3),[c[2] for c in C]); a.set_xlim(-.5,2.5); a.grid(True,color="0.85",lw=.5); a.set_axisbelow(True)
 ax[0].set_ylabel("$E$ − $E_\\mathrm{VBM}$ (meV)"); ax[1].set_ylabel("$E$ − $E_\\mathrm{VBM}$ (eV)"); ax[0].set_ylim(1240,1320); ax[0].yaxis.set_major_locator(MultipleLocator(20)); ax[1].set_ylim(-48,-34); ax[1].yaxis.set_major_locator(MultipleLocator(2))
-fig.suptitle("Monolayer WSe₂, levels at the K point, SOC_WINDOW_OCC 5 (eV) alone",fontsize=9); fig.tight_layout(); fig.savefig("WSe2.png",dpi=200)
+fig.suptitle("Monolayer WSe₂, SCF levels with SOC at the K point, SOC_WINDOW_OCC 5 (eV) alone",fontsize=9); fig.tight_layout(); fig.savefig("WSe2.png",dpi=200)
